@@ -166,6 +166,67 @@ Sub-bullets can be prefaced with a short tag so the note's role is clear at a gl
 		- The default config that v3.0.0 wrote reads with no note.
 	- Test case: to come. The on-disk checks in `Config migration`, `ddf6d` to `ddf6m`, become checks that nothing is written. The v3.0.0 comparison stays.
 
+- With stdout closed, a run loses its output and still exits 0. (Code review 20261205 item 1)
+	- ID: 2026120503340205
+	- Type: Bug
+	- Status: Queued
+	- Severity: Low
+	- Opened: 20261205-033402
+	- Opened by: Code review 20261205
+	- Related IDs: 2026100413480001
+	- Target OS: Linux
+	- Steps to reproduce:
+		- `convert-base-v2 255 hex >&-`
+		- `convert-base-v2 --version >&-` and `convert-base-v2 --help >&-`
+	- Incorrect behavior: Each one exits 0, and the output is gone. With `>/dev/full` in place of `>&-`, the same commands print the write error and exit 1.
+	- Expected behavior: An error and exit 1, the same as a full disk gives.
+	- Reproduced: 20261205, on the native build and the WASI build, on dev and on the move to the shared kit.
+	- Possible cause: Go's runtime opens `/dev/null` on any of fds 0 to 2 that's closed when the program starts, so every write goes through. I think the WASI host does the same, since it's a Go program too. If the program can't tell this apart from a real `>/dev/null`, this is a Won't fix with that reason.
+	- Origin: found in the review of the move to the shared kit on branch `toolkit-standard`. It's the same on dev at cfa03a9, so the move didn't cause it. Not seen by an earlier round. Confirmed.
+
+- A large conversion into a pipe that closes early exits 141 natively but 1 under WASI. (Code review 20261205 item 2)
+	- ID: 2026120503340206
+	- Type: Bug
+	- Status: Queued
+	- Severity: Low
+	- Opened: 20261205-033402
+	- Opened by: Code review 20261205
+	- Target OS: Linux
+	- Steps to reproduce:
+		- `head -c 30000000 /dev/zero | convert-base-v2 --binary --from bytes --to hex | head -c 1`, then read the middle command's status from `PIPESTATUS`.
+	- Incorrect behavior: SIGPIPE kills the native build, which the shell shows as 141. Under the WASI host the failed write is returned as an error, and the run exits 1. A script that checks for one of them misreads the other.
+	- Expected behavior: Both builds exit with the same status. Which one needs more thought, but 141 is what other Unix tools give.
+	- Reproduced: 20261205, on dev and on the move to the shared kit.
+	- Possible cause: Go lets SIGPIPE end the program when a write to stdout fails with a closed pipe. WASI doesn't have signals, so the write error comes back to the code, which treats it like any other failed write.
+	- Origin: found in the review of the move to the shared kit on branch `toolkit-standard`. It's the same on dev at cfa03a9, so the move didn't cause it. Not seen by an earlier round. Confirmed.
+
+- `ddgs6` doesn't test a create without hard links any more, though its comment says it does. (Code review 20261205 item 3)
+	- ID: 2026120503340207
+	- Type: Bug
+	- Status: Queued
+	- Severity: Low
+	- Opened: 20261205-033402
+	- Opened by: Code review 20261205
+	- Related IDs: 2026100413480002, 2026103007194237
+	- Target OS: Any
+	- Incorrect behavior: The doc comment on `TestUserConfigCreateWithoutLinks` says it tests the case where hard links don't work. Its link swap is commented out, since the shared kit doesn't export its link function, so the test runs only the hard-link path and repeats what `ddgs5` and `ddgjt` check. The line above the swap points to the shared kit's own test for the fallback. That test isn't copied into this repo, so no test here runs the exclusive create that's used where links fail.
+	- Expected behavior: A test in this repo runs the fallback, or `ddgs6` is renamed and its comment says it tests the hard-link path.
+	- Note: 2026103007194237 drops the first-run write, and these tests would go with it.
+	- Origin: the move to the shared kit on branch `toolkit-standard`, not committed yet. Not seen by an earlier round. Confirmed by reading the test.
+
+- The cicd lists that name Go packages leave out the shared kit in `lib/internal/kit/`. (Code review 20261205 item 4)
+	- ID: 2026120503340209
+	- Type: Task
+	- Status: Queued
+	- Priority: Low
+	- Opened: 20261205-033402
+	- Opened by: Code review 20261205
+	- Target OS: Any
+	- Requirements:
+		- Add `internal/kit/` to `mustHave` in `cicd/utility/codeql-scan.bash`. The CodeQL database has the kit today, because all of `lib/` is copied, but the scan wouldn't fail if it went missing.
+		- Add `./internal/kit/...` to `STATICCHECK_CMD` in `cicd/config.bash`, or leave the kit out of the lint step the way `shcl/` is. Needs more thought: `lib/.golangci.yml` excludes `shcl/` because it's a verbatim copy that gets fixed upstream, and the kit is copied in the same way. Today golangci-lint's standard set runs staticcheck over the kit, but the separate staticcheck run doesn't.
+	- Origin: the move to the shared kit on branch `toolkit-standard`, not committed yet. The lists are older than the kit. Not seen by an earlier round. Confirmed by grep.
+
 - The Windows setup `.exe` replaces a long machine PATH with its own folder.
 	- ID: 2026102519371715
 	- Type: Bug

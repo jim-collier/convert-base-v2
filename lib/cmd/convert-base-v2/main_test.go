@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jim-collier/convert-base-v2/lib/convertbase"
+	"github.com/jim-collier/convert-base-v2/lib/internal/kit/exitcode"
 )
 
 func parseInfo(t *testing.T, args ...string) infoAsks {
@@ -527,7 +528,7 @@ func TestIdleFlagNotes(t *testing.T) {
 				}
 			}
 		}
-		var isUsage usageError
+		var isUsage exitcode.UsageError
 		switch {
 		case c.want == usage || c.want == base:
 			if err == nil || errors.As(err, &isUsage) != (c.want == usage) {

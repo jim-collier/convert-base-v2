@@ -2689,7 +2689,7 @@ if command -v go >/dev/null 2>&1 && [[ -d "${meDir}/../lib" ]]; then
 	glList(){ (cd "${meDir}/../lib" && go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}} {{.TestImports}} {{.XTestImports}}{{end}}' "$@" 2>/dev/null) | grep -v '^$' || true; }
 	glOn="$(glList ./...; GOOS=js GOARCH=wasm glList ./wasm)"
 	glOff="$(glList -tags=noleakcheck ./...; GOOS=js GOARCH=wasm glList -tags=noleakcheck ./wasm)"
-	glBad="$(grep -v 'go.uber.org/goleak' <<<"${glOn}" | cut -d' ' -f1 || true)$(grep 'go.uber.org/goleak' <<<"${glOff}" | cut -d' ' -f1 || true)"
+	glBad="$(grep -vE 'go\.uber\.org/goleak|/internal/kit/leakcheck' <<<"${glOn}" | cut -d' ' -f1 || true)$(grep -E 'go\.uber\.org/goleak|/internal/kit/leakcheck' <<<"${glOff}" | cut -d' ' -f1 || true)"
 	{ [[ -z "${glBad}" ]] && (( $(wc -l <<<"${glOn}") >= 4 )) && grep -q '/wasm ' <<<"${glOn}"; } && _pass dee8p "every Go package with tests runs goleak, and noleakcheck drops it" \
 		|| _fail dee8p "every Go package with tests runs goleak, and noleakcheck drops it" "bad=[${glBad}] on=[$(cut -d' ' -f1 <<<"${glOn}" | tr '\n' ' ')]"
 else

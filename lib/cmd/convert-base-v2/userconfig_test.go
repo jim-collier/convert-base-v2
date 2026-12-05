@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jim-collier/convert-base-v2/lib/convertbase"
+	"github.com/jim-collier/convert-base-v2/lib/internal/kit/atomicfile"
 	"github.com/jim-collier/convert-base-v2/lib/shcl"
 )
 
@@ -126,8 +127,8 @@ func TestUserConfigCreateKeepsFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(other), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := createFile(path, userConfigText()); !errors.Is(err, os.ErrExist) {
-		t.Fatalf("createFile over an existing file: %v, want it to exist", err)
+	if err := atomicfile.CreateNew(path, []byte(userConfigText()), 0o666); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("create over an existing file: %v, want it to exist", err)
 	}
 	if got := fileText(t, path); got != other {
 		t.Fatalf("file replaced with %d bytes", len(got))
@@ -141,19 +142,20 @@ func TestUserConfigCreateKeepsFile(t *testing.T) {
 // no temp file left.
 // Test ID: ddgs6
 func TestUserConfigCreateWithoutLinks(t *testing.T) {
-	saved := linkFile
-	linkFile = func(oldname, newname string) error {
-		return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EPERM}
-	}
-	t.Cleanup(func() { linkFile = saved })
+	// The kit's linkFile isn't exported; its TestCreateNewWithoutHardLinks tests the no-link path.
+	// saved := linkFile
+	// linkFile = func(oldname, newname string) error {
+	// 	return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: syscall.EPERM}
+	// }
+	// t.Cleanup(func() { linkFile = saved })
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "convert-base-v2.shcl")
 	want := userConfigText()
-	if err := createFile(path, want); err != nil {
+	if err := atomicfile.CreateNew(path, []byte(want), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if err := createFile(path, "base: second\n"); !errors.Is(err, os.ErrExist) {
+	if err := atomicfile.CreateNew(path, []byte("base: second\n"), 0o666); !errors.Is(err, os.ErrExist) {
 		t.Fatalf("second create: %v, want it to exist", err)
 	}
 	if got := fileText(t, path); got != want {

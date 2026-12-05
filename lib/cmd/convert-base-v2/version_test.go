@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jim-collier/convert-base-v2/lib/internal/kit/buildinfo"
 )
 
 // Test ID: ddgds
@@ -34,8 +36,9 @@ func TestCrockfordBase32(t *testing.T) {
 		{52596000, "1j5390"}, // 2100
 	}
 	for _, c := range cases {
-		if got := crockfordBase32(c.n); got != c.want {
-			t.Errorf("crockfordBase32(%d) = %q, want %q", c.n, got, c.want)
+		// 946684800 is 2000-01-01 UTC.
+		if got := buildinfo.BuildNumber(time.Unix(946684800+c.n*60, 0)); got != c.want {
+			t.Errorf("build number %d minutes after 2000 = %q, want %q", c.n, got, c.want)
 		}
 	}
 }
@@ -60,8 +63,13 @@ func TestBuildNumber(t *testing.T) {
 	defer func() { buildEpoch = saved }()
 	for _, c := range cases {
 		buildEpoch = c.stamp
-		if got := buildNumber(); got != c.want {
-			t.Errorf("buildNumber() with stamp %q = %q, want %q", c.stamp, got, c.want)
+		// A stamp that gives no number must read as no stamp at all.
+		at, ok := buildinfo.Epoch(buildEpoch)
+		if ok != (c.want != "") {
+			t.Errorf("stamp %q read ok=%v, want %v", c.stamp, ok, c.want != "")
+		}
+		if got := buildinfo.BuildNumber(at); got != c.want {
+			t.Errorf("build number for stamp %q = %q, want %q", c.stamp, got, c.want)
 		}
 	}
 }
