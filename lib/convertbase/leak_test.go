@@ -10,11 +10,11 @@ package convertbase
 import (
 	"testing"
 
-	"go.uber.org/goleak"
+	"github.com/jim-collier/convert-base-v2/lib/internal/kit/leakcheck"
 )
 
 // A goroutine still running once the tests are done fails the run, whoever
 // started it.
 func TestMain(m *testing.M) {
-	goleak.VerifyTestMain(m)
+	leakcheck.Main(m)
 }

@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jim-collier/convert-base-v2/lib/convertbase"
+	"github.com/jim-collier/convert-base-v2/lib/internal/kit/exitcode"
 )
 
 // version is overwritten at build time via -ldflags "-X main.version=...". It
@@ -42,35 +43,15 @@ const maxPrecision = 100000
 
 func main() {
 	err := run()
-	if err == nil {
-		return
+	// Was three local types. Kit has them now.
+	code, say := exitcode.Of(err)
+	if say {
+		fmt.Fprintf(os.Stderr, "error: %v\n", hintErr(err))
 	}
-	var status exitStatus
-	if errors.As(err, &status) {
-		os.Exit(int(status))
+	if err != nil {
+		os.Exit(code)
 	}
-	fmt.Fprintf(os.Stderr, "error: %v\n", hintErr(err))
-	var usage usageError
-	if errors.As(err, &usage) {
-		os.Exit(exitUsage)
-	}
-	os.Exit(1)
 }
-
-// A command line that can't be parsed exits 2, as Go's flag package and getopt
-// tools do, so a script can tell a wrong call from input that won't convert.
-const exitUsage = 2
-
-// exitStatus ends the run with that exit code and no message, for a run that
-// has already said what went wrong.
-type exitStatus int
-
-func (s exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(s)) }
-
-// usageError is a command line that can't be parsed. It exits exitUsage.
-type usageError struct{ error }
-
-func (e usageError) Unwrap() error { return e.error }
 
 // hintErr appends the command's own pointers to library errors the library
 // states neutrally (it has no idea flags exist). Every wrap on the way up is
@@ -147,7 +128,7 @@ func run() (err error) {
 	// (exit 2), so help goes to stderr, leaving stdout clean.
 	if len(f.args) == 0 && !c.fromStdin {
 		help(os.Stderr)
-		return exitStatus(exitUsage)
+		return exitcode.Code(exitcode.Usage)
 	}
 	// Every note is known before a byte of input is read, so a stream starts
 	// with them already out of the way.
@@ -241,7 +222,7 @@ func parseFlags(args []string) (*cliFlags, error) {
 	fs.Var(&f.toMarkers.tail, "to-tail", "tail symbols for a >8-bit output base in binary mode")
 
 	if err := fs.Parse(args); err != nil {
-		return nil, usageError{improveFlagError(err)}
+		return nil, exitcode.UsageError{Err: improveFlagError(err)}
 	}
 	fs.Visit(func(fl *flag.Flag) {
 		switch fl.Name {
@@ -455,7 +436,7 @@ func checkQueryArgs(f *cliFlags, q string) error {
 	if len(f.args) <= allowed {
 		return nil
 	}
-	return usageError{fmt.Errorf("unexpected extra argument %q: --%s takes %s (see --help)", f.args[allowed], q, what)}
+	return exitcode.UsageError{Err: fmt.Errorf("unexpected extra argument %q: --%s takes %s (see --help)", f.args[allowed], q, what)}
 }
 
 // queryIdle is where a flag does nothing beside query q, or "" if it is used.
@@ -606,7 +587,7 @@ func planConversion(reg *convertbase.Registry, f *cliFlags) (*conversion, error)
 	c := &conversion{f: f}
 	var err error
 	if c.precision, err = parsePrecision(f.precision); err != nil {
-		return nil, usageError{err}
+		return nil, exitcode.UsageError{Err: err}
 	}
 
 	// An omitted base defaults to bytes under --binary (so `--from hex
@@ -644,10 +625,10 @@ func planConversion(reg *convertbase.Registry, f *cliFlags) (*conversion, error)
 // checkFlagPairs refuses flags that can't go together, whatever the bases.
 func checkFlagPairs(f *cliFlags) error {
 	if f.binary && f.number {
-		return usageError{errors.New("choose either --binary or --number, not both")}
+		return exitcode.UsageError{Err: errors.New("choose either --binary or --number, not both")}
 	}
 	if f.lower && f.upper {
-		return usageError{errors.New("choose either --lower or --upper, not both")}
+		return exitcode.UsageError{Err: errors.New("choose either --lower or --upper, not both")}
 	}
 	return nil
 }
@@ -767,7 +748,7 @@ func checkPositionals(reg *convertbase.Registry, f *cliFlags) error {
 	if looksLikeFlag(extra) {
 		return flagAfterNumber(f.fs, args[2:])
 	}
-	return usageError{fmt.Errorf("unexpected extra positional argument: %q (see --help for usage)", extra)}
+	return exitcode.UsageError{Err: fmt.Errorf("unexpected extra positional argument: %q (see --help for usage)", extra)}
 }
 
 // looksLikeFlag is "--" and anything after it, or "-" and a letter. "-5" is a
@@ -792,7 +773,7 @@ func flagAfterNumber(fs *flag.FlagSet, rest []string) error {
 			example += " VALUE"
 		}
 	}
-	return usageError{fmt.Errorf("flags must come before the NUMBER: move %q ahead of it, e.g. %s %s NUMBER BASE (see --help)", tok, filepath.Base(os.Args[0]), example)}
+	return exitcode.UsageError{Err: fmt.Errorf("flags must come before the NUMBER: move %q ahead of it, e.g. %s %s NUMBER BASE (see --help)", tok, filepath.Base(os.Args[0]), example)}
 }
 
 func isBoolFlag(fl *flag.Flag) bool {
@@ -844,7 +825,7 @@ func (c *conversion) checkOutputFlags() error {
 	// writes raw bytes or a fixed codec alphabet, where the flag would be
 	// accepted and then do nothing.
 	if f.escapeCtrl && c.byteMode() {
-		return usageError{errors.New("--escape-controls applies to number conversions only, not byte mode")}
+		return exitcode.UsageError{Err: errors.New("--escape-controls applies to number conversions only, not byte mode")}
 	}
 	// --lower/--upper: error out if the output base has mixed-case digits
 	// (previously silently ignored; now strict, per user preference), or any
@@ -1110,7 +1091,7 @@ func selectBase(reg *convertbase.Registry, byIndex int, name string) (*convertba
 		return ordered[byIndex], nil
 	}
 	if name == "" {
-		return nil, usageError{errors.New("select a base by name/alias argument or --by-index=N")}
+		return nil, exitcode.UsageError{Err: errors.New("select a base by name/alias argument or --by-index=N")}
 	}
 	return reg.Lookup(name)
 }

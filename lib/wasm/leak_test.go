@@ -11,6 +11,7 @@ package main
 import (
 	"testing"
 
+	"github.com/jim-collier/convert-base-v2/lib/internal/kit/leakcheck"
 	"go.uber.org/goleak"
 )
 
@@ -18,5 +19,5 @@ import (
 // started it. The one parked in runtime.handleEvent is the js runtime's own,
 // waiting to hand control back to node.
 func TestMain(m *testing.M) {
-	goleak.VerifyTestMain(m, goleak.IgnoreAnyFunction("runtime.handleEvent"))
+	leakcheck.Main(m, goleak.IgnoreAnyFunction("runtime.handleEvent"))
 }
