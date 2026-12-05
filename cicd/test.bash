@@ -2817,6 +2817,24 @@ case "$1 $2" in
 esac
 exit 0
 EOF
+## The memory scope. Each stand-in logs what it was asked, when CE_SCOPE_LOG
+## names a file, and runs the rest. The probe answers CE_SCOPE_RC.
+cat >"${ceBin}/systemd-run" <<'EOF'
+#!/bin/sh
+if [ -n "${CE_SCOPE_LOG:-}" ]; then echo "systemd-run $*" >>"$CE_SCOPE_LOG"; fi
+if [ "$*" = "--user --scope --quiet true" ]; then exit "${CE_SCOPE_RC:-0}"; fi
+while [ $# -gt 0 ]; do case "$1" in -p) shift 2 ;; --*) shift ;; *) break ;; esac; done
+exec "$@"
+EOF
+cat >"${ceBin}/choom" <<'EOF'
+#!/bin/sh
+if [ -n "${CE_SCOPE_LOG:-}" ]; then echo "choom $*" >>"$CE_SCOPE_LOG"; fi
+shift 3
+exec "$@"
+EOF
+chmod +x "${ceBin}/systemd-run" "${ceBin}/choom"
+## 24 GiB, so the default cap is 8g, short of either clamp.
+echo "MemTotal:       25165824 kB" >"${ceDir}/meminfo"
 ## A pipeline killed by Ctrl+C would take this harness down with it, the way
 ## bash treats a child that died of SIGINT, so that run goes through this.
 printf '%s\n' 'import subprocess, sys' 'rc = subprocess.run(sys.argv[1:]).returncode' 'sys.exit(128 - rc if rc < 0 else rc)' >"${ceBin}/nosig.py"
@@ -2839,8 +2857,13 @@ fCeRun(){
 	if [[ -n "${CE_LOADAVG:-}" ]]; then ceMachine+=("CICD_LOADAVG_FILE=${CE_LOADAVG}"); fi
 	if [[ -n "${CE_JOBS_MAX:-}" ]]; then ceMachine+=("CICD_JOBS_MAX=${CE_JOBS_MAX}"); fi
 	if [[ -n "${CE_GOFLAGS:-}" ]]; then ceMachine+=("GOFLAGS=${CE_GOFLAGS}"); fi
+	## The memory cap from the fixture unless a case names one, and the scope
+	## through the stand-ins.
+	ceMachine+=("CICD_MEMINFO_FILE=${CE_MEMINFO:-${ceDir}/meminfo}")
+	if [[ -n "${CE_MEM_CAP+set}" ]]; then ceMachine+=("CICD_MEM_CAP=${CE_MEM_CAP}"); fi
 	( cd "${ceDir}" && env -u CICDTEST_EXE -u CICDTEST_DO_LONGTEST -u CICDTEST_DO_PERF -u CICDTEST_QUICK \
-		-u OMP_NUM_THREADS -u CICD_LOADAVG_FILE -u CICD_JOBS_MAX -u GOFLAGS -u CPU_CAP "${ceMachine[@]}" \
+		-u OMP_NUM_THREADS -u CICD_LOADAVG_FILE -u CICD_JOBS_MAX -u GOFLAGS -u CPU_CAP \
+		-u CICD_MEM_CAP -u CICD_MEMINFO_FILE -u CICD_MEM_SCOPE "${ceMachine[@]}" \
 		HOME="${ceDir}/home" TMPDIR="${ceDir}/tmp" HOST_TEMP="${ceDir}/tmp" PATH="${ceBin}:${PATH}" CE_KNOBS="${ceDir}/knobs" CE_SUDO_LOG="${ceDir}/sudo.log" \
 		CICD_NO_SKIP="${CE_NO_SKIP:-0}" CICD_IN_CONTAINER="${CE_INSIDE:-0}" CICD_DOCKER="${CE_DOCKER:-${ceBin}/docker}" CE_DOCKER_LOG="${ceDir}/docker.log" \
 		CICD_IMAGE_PREBUILT="${CE_PREBUILT:-0}" CICD_STEPS="${CE_STEPS:-}" "${ceWrap[@]}" bash "${ceRepo}/cicd/cicd.bash" "$@" </dev/null >"${CBT_OUT}" 2>&1 ) || ceRc=$?
@@ -3310,6 +3333,33 @@ for mjCase in "32 10.00 16 8 0" "32 16.00 16 8 0" "32 16.01 8 8 1" "32 16 16 8 0
 	[[ "${mjGot}" == "${mjWant}" ]] && _pass dednt "job counts: ${mjCpus} CPUs, load ${mjLoad}" \
 		|| _fail dednt "job counts: ${mjCpus} CPUs, load ${mjLoad}" "want=[${mjWant}] got=[${mjGot}]"
 done
+## Memory cap: a third of the RAM, 4g to 32g, or CICD_MEM_CAP. A bad value is
+## refused and never read as arithmetic. "-" is no CICD_MEM_CAP, and "rc1" a
+## refusal. The KB figures are 6, 24, 99 and 125 GiB, and none.
+fMemCase(){  ## meminfo KB or "", CICD_MEM_CAP or -, want
+	local memFile="${ceDir}/meminfo-case" got rc=0
+	if [[ -n "$1" ]]; then echo "MemTotal:       $1 kB" >"${memFile}"; else : >"${memFile}"; fi
+	got="$( source "${meDir}/utility/include/machine-use.bash"
+		if [[ "$2" == "-" ]]; then unset CICD_MEM_CAP; else export CICD_MEM_CAP="$2"; fi
+		export CICD_MEMINFO_FILE="${memFile}"
+		fMachineMem || exit 1
+		echo "${machineMem:-empty} ${machineMemArgs[*]:-}" )" || rc=$?
+	if ((rc)); then got="rc${rc}"; fi
+	[[ "${got% }" == "$3" ]] && _pass df2tw "memory cap: RAM ${1:-unread}, CICD_MEM_CAP ${2}" \
+		|| _fail df2tw "memory cap: RAM ${1:-unread}, CICD_MEM_CAP ${2}" "want=[$3] got=[${got}]"
+}
+fMemCase 6291456 - "4g --memory 4g --memory-swap 4g --oom-score-adj 1000"
+fMemCase 25165824 - "8g --memory 8g --memory-swap 8g --oom-score-adj 1000"
+fMemCase 103809024 - "32g --memory 32g --memory-swap 32g --oom-score-adj 1000"
+fMemCase 131072000 - "32g --memory 32g --memory-swap 32g --oom-score-adj 1000"
+fMemCase "" - "4g --memory 4g --memory-swap 4g --oom-score-adj 1000"
+fMemCase 25165824 7g "7g --memory 7g --memory-swap 7g --oom-score-adj 1000"
+fMemCase 25165824 7G "7g --memory 7g --memory-swap 7g --oom-score-adj 1000"
+fMemCase 25165824 512m "512m --memory 512m --memory-swap 512m --oom-score-adj 1000"
+fMemCase 25165824 none "empty"
+for memBad in 7gb "7 g" -1g 0g g 1.5g "1g;true" 'x[$(touch '"${ceDir}"'/mem-ran)]'; do fMemCase 25165824 "${memBad}" "rc1"; done
+[[ ! -e "${ceDir}/mem-ran" ]] && _pass df2v1 "memory cap: a bad value runs nothing" \
+	|| _fail df2v1 "memory cap: a bad value runs nothing" "the subscript ran"
 ## A run on 16 CPUs at load 2 that stays that way: every step at nice 19 and
 ## idle I/O, the harness and lint at 8, and the heavy steps at 4 anyway.
 ceLoad="${ceDir}/loadavg"; mjLog="${ceDir}/jobs.log"
@@ -3443,7 +3493,7 @@ ceLabels="--label dev.project=cbv-test --label dev.run=${ceRunName}"
 ## The steps are numbered across both runs, so the one inside gets the host's
 ## list: the container's steps, then the profiler, dogfood, screenshots and
 ## publish, as far as each is on.
-ceRunWant="run --rm --init -e TINI_KILL_PROCESS_GROUP=1 --name cbv-test-${ceRunName}-stages ${ceLabels} --cpus 8 --cpu-shares 256 -e CICD_JOBS_MAX=8 -e CICD_STEPS=Native build|Tests|Cross + package|Dogfood --user $(id -u):$(id -g) -v ${ceRepo}:${ceRepo} -v cbv-test-cache:/cache${ceTz} -v $(readlink -f "${ceDir}/demos-real"):${ceRepo}/demos -w ${ceRepo} ${ceTag} bash ${ceRepo}/cicd/cicd.bash -y --no-profile --no-dogfood --no-publish --long"
+ceRunWant="run --rm --init -e TINI_KILL_PROCESS_GROUP=1 --name cbv-test-${ceRunName}-stages ${ceLabels} --cpus 8 --cpu-shares 256 --memory 8g --memory-swap 8g --oom-score-adj 1000 -e CICD_JOBS_MAX=8 -e CICD_STEPS=Native build|Tests|Cross + package|Dogfood --user $(id -u):$(id -g) -v ${ceRepo}:${ceRepo} -v cbv-test-cache:/cache${ceTz} -v $(readlink -f "${ceDir}/demos-real"):${ceRepo}/demos -w ${ceRepo} ${ceTag} bash ${ceRepo}/cicd/cicd.bash -y --no-profile --no-dogfood --no-publish --long"
 { ((ceRc == 0)) && [[ "${ceTag}" =~ ^cbv-test-cicd:[0-9a-f]{12}$ && "${ceRunName}" =~ ^[0-9]{8}-[0-9]{6}_[0-9]{3}$ ]] \
 	&& grep -qxF "build -t ${ceTag} ${ceLabels} --build-arg FOO_VERSION=1.2 --build-context ctx=$(readlink -f "${ceRepo}/ctxdir") ${ceRepo}/cicd/container" <<<"${ceDocker}" \
 	&& grep -qxF "volume create ${ceLabels} cbv-test-cache" <<<"${ceDocker}" && grep -qxF "${ceRunWant}" <<<"${ceDocker}"; } \
@@ -3470,6 +3520,38 @@ ceStepsCont="$(fCeSteps)"
 { ((ceRc == 0)) && [[ "${ceOut}" == *"inner run"* && "${ceOut}" == *"Step 4 of 4; Starting Dogfood"* && "${ceOut}" == *"OK: installed -> "* \
 	&& "${ceOut}" != *"Starting Native build"* && "${ceOut}" != *"OK: integration harness"* && "${ceOut}" != *"Starting Cross"* ]]; } && _pass ddrpk "--container host stages" \
 	|| _fail ddrpk "--container host stages" "$(fCeTail)"
+## The container's memory cap moves with CICD_MEM_CAP, and none takes it off.
+## Its swap matches, so there is none, and it's first for the OOM killer.
+CE_NPROC=16 CE_LOADAVG="${ceLoad}" CE_HAVE_IMAGE=1 CE_HAVE_VOL=1 CE_MEM_CAP=7g fCeRun -y --container
+ceMemRun="$(grep '^run ' <<<"${ceDocker}" || true)"
+{ ((ceRc == 0)) && [[ "${ceMemRun}" == *" --cpu-shares 256 --memory 7g --memory-swap 7g --oom-score-adj 1000 -e CICD_JOBS_MAX=8 "* ]] \
+	&& [[ "$(grep -o -- '--memory ' <<<"${ceMemRun}" | wc -l)" -eq 1 ]]; } \
+	&& _pass df2tx "CICD_MEM_CAP 7g on the container run" \
+	|| _fail df2tx "CICD_MEM_CAP 7g on the container run" "run=[${ceMemRun}] $(fCeTail)"
+CE_NPROC=16 CE_LOADAVG="${ceLoad}" CE_HAVE_IMAGE=1 CE_HAVE_VOL=1 CE_MEM_CAP=none fCeRun -y --container
+ceMemRun="$(grep '^run ' <<<"${ceDocker}" || true)"
+{ ((ceRc == 0)) && [[ -n "${ceMemRun}" && "${ceMemRun}" != *--memory* && "${ceMemRun}" != *--oom-score-adj* ]]; } \
+	&& _pass df2ty "CICD_MEM_CAP none on the container run" \
+	|| _fail df2ty "CICD_MEM_CAP none on the container run" "run=[${ceMemRun}] $(fCeTail)"
+## A bad cap stops the run before it makes its folder or asks docker anything.
+CE_HAVE_IMAGE=1 CE_HAVE_VOL=1 CE_MEM_CAP='x[$(touch '"${ceDir}"'/mem-ran-ci)]' CE_SCOPE_LOG="${ceDir}/scope.log" fCeRun -y --container
+{ ((ceRc == 2)) && [[ "${ceOut}" == "CICD_MEM_CAP 'x["*"isn't a size like 24g, or none" && -z "${ceDocker}" && -z "${ceTmp}" ]] \
+	&& [[ ! -e "${ceDir}/mem-ran-ci" && ! -s "${ceDir}/scope.log" ]]; } \
+	&& _pass df2tz "a bad CICD_MEM_CAP starts nothing" \
+	|| _fail df2tz "a bad CICD_MEM_CAP starts nothing" "docker=[${ceDocker}] $(fCeTail)"
+## The run on the host goes into a capped user scope once, under choom 1000,
+## and runs as before where user systemd doesn't answer.
+ceScopeBad=""
+ceScopeWant="systemd-run --user --scope --quiet true"$'\n'"systemd-run --user --scope --quiet -p MemoryMax=8G -p MemorySwapMax=0 -p OOMPolicy=continue choom -n 1000 -- bash ${ceRepo}/cicd/cicd.bash -y --no-container"$'\n'"choom -n 1000 -- bash ${ceRepo}/cicd/cicd.bash -y --no-container"
+: >"${ceDir}/scope.log"; CE_SCOPE_LOG="${ceDir}/scope.log" fCeRun -y --no-container
+((ceRc == 0)) || ceScopeBad+=" the run failed;"
+[[ "$(<"${ceDir}/scope.log")" == "${ceScopeWant}" ]] || ceScopeBad+=" asked [$(tr '\n' '|' <"${ceDir}/scope.log")];"
+: >"${ceDir}/scope.log"; CE_SCOPE_LOG="${ceDir}/scope.log" CE_MEM_CAP=none fCeRun -y --no-container
+{ ((ceRc == 0)) && [[ ! -s "${ceDir}/scope.log" ]]; } || ceScopeBad+=" none asked [$(tr '\n' '|' <"${ceDir}/scope.log")];"
+: >"${ceDir}/scope.log"; CE_SCOPE_LOG="${ceDir}/scope.log" CE_SCOPE_RC=1 fCeRun -y --no-container
+{ ((ceRc == 0)) && [[ "$(<"${ceDir}/scope.log")" == "systemd-run --user --scope --quiet true" ]]; } || ceScopeBad+=" no user systemd asked [$(tr '\n' '|' <"${ceDir}/scope.log")];"
+[[ -z "${ceScopeBad}" ]] && _pass df2v0 "the run on this machine goes into a capped scope" \
+	|| _fail df2v0 "the run on this machine goes into a capped scope" "${ceScopeBad} $(fCeTail)"
 ## The host run's steps take up the numbers after the container's, and the run
 ## inside numbers its own from the list it's handed, with no first section.
 CE_INSIDE=1 CE_STEPS="Native build|Tests|Dogfood" fCeRun -y; ceSteps="$(fCeSteps)"

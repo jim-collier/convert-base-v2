@@ -116,6 +116,12 @@
 ##	  checked before each step. The race detector, soak, fuzz and CodeQL get a quarter
 ##	  either way, and never under 1. A container gets the count as --cpus, with
 ##	  --cpu-shares 256, since nice out here doesn't reach it.
+##	- Memory is capped with no swap, so a runaway step dies alone. CICD_MEM_CAP
+##	  sets the cap, a docker size such as 24g, or none. The default is a third of
+##	  the RAM, 4g to 32g. The container gets it with --oom-score-adj 1000, and the
+##	  run here gets it in a systemd user scope under choom 1000, where there is
+##	  one. A step killed at the cap exits 137. Any other value fails the run
+##	  before it starts.
 ##	- What the run makes in docker is labeled dev.project and dev.run. At the end,
 ##	  pass or fail, it removes the run's containers, the project's dangling images,
 ##	  and after a pass every older image tag but one. Then the build cache older than
@@ -178,6 +184,24 @@ fMachineUse(){
 	jobs_was="${CPU_CAP}"
 }
 fMachineUse
+
+## Memory. A runaway step has to die alone, before the OOM killer reaches for
+## the desktop, as it did on b23 on 2026-11-08 for another project's analyzer.
+## fMachineMem gives every container the cap with no swap, first in line for
+## the OOM killer, and this run goes into a user scope with the same, once, so
+## the steps on the host are capped too. A step killed at the cap exits 137.
+## No step needs more than the default: the peak on b23 to 2026-11-08 was the
+## container steps at 6.9 GB over 30 runs, page cache included. A bad
+## CICD_MEM_CAP stops the run here, before anything starts. With no user
+## systemd or choom, as on a Mac or a hosted runner, it runs as before.
+## OOMPolicy continue, so a step the kernel kills fails, and cleanup still runs.
+fMachineMem || { echo "CICD_MEM_CAP '${CICD_MEM_CAP:-}' isn't a size like 24g, or none" >&2; exit 2; }
+if [[ -n "${machineMem}" && -z "${CICD_MEM_SCOPE:-}" ]] && command -v choom >/dev/null 2>&1 \
+	&& systemd-run --user --scope --quiet true >/dev/null 2>&1; then
+	export CICD_MEM_SCOPE="${machineMem}"
+	exec systemd-run --user --scope --quiet -p "MemoryMax=${machineMem^^}" -p MemorySwapMax=0 -p OOMPolicy=continue \
+		choom -n 1000 -- bash "${here}/cicd.bash" "$@"
+fi
 
 source "${here}/config.bash"
 [[ -v FMT_CHECK_CMD ]] || FMT_CHECK_CMD=()   ## older configs
@@ -548,8 +572,9 @@ fRunContainer(){
 	## Ctrl+C reaches only the init process, and without the whole group the
 	## step in progress would carry on. nice out here stops at the docker client,
 	## so the container gets this run's job count as its CPU limit, and a low share.
+	## It also gets the memory cap with no swap, and exits 137 when killed at it.
 	"${engine}" run "${gone[@]}" --init -e TINI_KILL_PROCESS_GROUP=1 --name "${APP_NAME}-${run_name}-stages" "${docker_labels[@]}" \
-		--cpus "${CPU_CAP}" --cpu-shares 256 -e "CICD_JOBS_MAX=${CPU_CAP}" -e "CICD_STEPS=${steps%|}" --user "$(id -u):$(id -g)" "${mounts[@]}" -w "${root}" "${image}" \
+		--cpus "${CPU_CAP}" --cpu-shares 256 "${machineMemArgs[@]}" -e "CICD_JOBS_MAX=${CPU_CAP}" -e "CICD_STEPS=${steps%|}" --user "$(id -u):$(id -g)" "${mounts[@]}" -w "${root}" "${image}" \
 		bash "${root}/cicd/cicd.bash" "${inner[@]}" || fDie "the run in the container failed; its output is above"
 	container_done=1
 }
@@ -1446,3 +1471,4 @@ fEcho_Clean
 ##		- 2026-10-25 JC: The run folder is ${HOST_TEMP}/<project>/<time>_<NNN>, with TMPDIR, TEMP and TMP pointing at it, and --keep-temp keeps it. Stale ones of ours go at the start. Removal goes through safe-rm.bash.
 ##		- 2026-10-25 JC: Leak checks run by length, fast, slow or hours, from LEAK_LENGTH. --no-leakcheck drops goleak too.
 ##		- 2026-10-25 JC: One cleanup line at the end for docker, the stale run folders and the run folder.
+##		- 2026-11-09 JC: A memory cap with no swap, CICD_MEM_CAP, on the container and on the run in a user scope.
