@@ -214,6 +214,25 @@ Sub-bullets can be prefaced with a short tag so the note's role is clear at a gl
 	- Note: 2026103007194237 drops the first-run write, and these tests would go with it.
 	- Origin: the move to the shared kit on branch `toolkit-standard`, not committed yet. Not seen by an earlier round. Confirmed by reading the test.
 
+- An old config can't be converted while 8 temp files from crashed runs with the same process ID are left beside it. (Code review 20261206 item 1)
+	- ID: 2026120620214954
+	- Type: Bug
+	- Status: Queued
+	- Severity: Low
+	- Opened: 20261206-202149
+	- Opened by: Code review 20261206
+	- Related IDs: 2026103007194238
+	- Target OS: Any
+	- Steps to reproduce:
+		- Smallest repro in shcl: Save a file with `WriteFileAtomic`, put 8 empty files beside it named `.<name>.tmp<pid>.0` to `.7`, where `<pid>` is the saving process's ID, and then save it again.
+	- Incorrect behavior: The second save fails with "cannot create temporary file" and doesn't write the file. `upgradeConfigFile` converts an old user config with this save, so each run with that process ID reads the config the old way. The run also prints the "couldn't be converted" note when the old and new readings differ.
+	- Expected behavior: A save picks a temp name that a crashed run can't have left behind, as the shared kit's `CreateNew` does with the random hex in its temp names.
+	- Reproduced: 20261206, with the smallest repro above on the vendored shcl.
+	- Possible cause: The temp name is the file's name, the process ID, and an attempt number from 0 to 7, so a run with the same process ID as a crashed one tries the same 8 names. Every WASI run gets process ID 3, because Go's WASI port returns a fixed value. A program that runs as a container's first process gets ID 1.
+	- Note: The fix belongs upstream, since `lib/shcl/shcl.go` is never edited here. shcl's backlog doesn't have an item for it.
+	- Note: Item 2026103007194238 would drop the on-disk conversion, and both calls to this save in `configupgrade.go` would go with it.
+	- Origin: Found in the review of the shared kit re-copy on branch `kit-bump`. The re-copy doesn't change shcl, so the bug is the same on dev at d0bad1d. The temp name line is from 51f59b6 on 2026-10-03. An earlier round didn't find it. Confirmed.
+
 - The cicd lists that name Go packages leave out the shared kit in `lib/internal/kit/`. (Code review 20261205 item 4)
 	- ID: 2026120503340209
 	- Type: Task
